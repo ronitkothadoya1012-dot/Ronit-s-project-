@@ -6,9 +6,14 @@ import com.example.audio.WavCodec
 import com.example.data.LanguageCatalog
 import com.example.data.StyleCatalog
 import com.example.data.VoiceCatalog
+import com.example.tts.GeminiTtsClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.UnknownHostException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class ExampleUnitTest {
 
@@ -28,6 +33,18 @@ class ExampleUnitTest {
         assertEquals(9600, reparsed.pcmBytes.size)
         assertEquals(24000, reparsed.sampleRate)
         assertEquals(200L, WavCodec.estimateDurationMs(reparsed))
+    }
+
+    @Test
+    fun `wav codec handles streaming wav header with unknown data chunk size`() {
+        val pcm = ByteArray(1600) { 7 }
+        val wav = WavCodec.combineToWavBytes(listOf(AudioPayload(pcm, 24000, 1, 16)))
+        // Overwrite data chunk size at offset 40 with -1 (0xFFFFFFFF streaming placeholder)
+        ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN).putInt(40, -1)
+
+        val reparsed = WavCodec.parseModelAudio(wav, "audio/wav")
+        assertEquals(1600, reparsed.pcmBytes.size)
+        assertEquals(24000, reparsed.sampleRate)
     }
 
     @Test
@@ -76,5 +93,21 @@ class ExampleUnitTest {
             customStyle = "bright morning radio"
         )
         assertTrue(styledPrompt.endsWith(transcript))
+    }
+
+    @Test
+    fun `gemini error mapper distinguishes network errors from app check and unexpected errors`() {
+        val client = GeminiTtsClient()
+
+        val dnsError = client.mapReadableError(RuntimeException("Something unexpected happened.", UnknownHostException("firebase.googleapis.com")))
+        assertTrue(dnsError.contains("network", ignoreCase = true))
+
+        val appCheckCause = client.mapReadableError(RuntimeException("Something unexpected happened.", RuntimeException("App attestation failed 403")))
+        assertTrue(appCheckCause.contains("App Check", ignoreCase = true))
+        assertFalse(appCheckCause.contains("check your connection", ignoreCase = true))
+
+        val nonNetworkError = client.mapReadableError(IllegalStateException("Model gemini-3.8-flash-tts rejected request"))
+        assertTrue(nonNetworkError.contains("Model gemini-3.8-flash-tts rejected request"))
+        assertFalse(nonNetworkError.contains("check your connection", ignoreCase = true))
     }
 }

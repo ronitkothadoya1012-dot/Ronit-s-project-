@@ -19,9 +19,11 @@ import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.ResponseStoppedException
+import com.google.firebase.ai.type.SerializationException
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ServiceDisabledException
 import com.google.firebase.ai.type.SpeechConfig
+import com.google.firebase.ai.type.UnknownException
 import com.google.firebase.ai.type.UnsupportedUserLocationException
 import com.google.firebase.ai.type.Voice
 import com.google.firebase.ai.type.generationConfig
@@ -32,8 +34,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.net.ConnectException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 private const val TAG = "GeminiTtsClient"
 private const val PRIMARY_TIMEOUT_MS = 30_000L
@@ -183,28 +187,52 @@ class GeminiTtsClient(
         return false
     }
 
-    private fun mapReadableError(error: Throwable): String {
-        val rawMessage = error.message.orEmpty()
-        val lower = rawMessage.lowercase()
+    internal fun mapReadableError(error: Throwable): String {
+        val fullMessage = collectCauseMessages(error)
+        val lower = fullMessage.lowercase()
 
         return when {
-            error is TimeoutCancellationException || error is RequestTimeoutException || error is SocketTimeoutException ->
-                "The speech request timed out. Please check your internet connection and retry."
+            error is TimeoutCancellationException ||
+                error is RequestTimeoutException ||
+                hasCause<SocketTimeoutException>(error) ->
+                "The speech request timed out. Please try shorter text or retry."
 
-            error is UnknownHostException || error is ConnectException ||
-                hasCause<UnknownHostException>(error) || hasCause<ConnectException>(error) ||
-                "unable to resolve host" in lower || "failed to connect" in lower ||
-                ("network" in lower && error is IOException) ->
-                "No internet connection or unable to reach the speech service. Please check your network and try again."
+            hasCause<UnknownHostException>(error) ||
+                hasCause<ConnectException>(error) ||
+                hasCause<SocketException>(error) ||
+                hasCause<SSLException>(error) ||
+                "unable to resolve host" in lower ||
+                "failed to connect" in lower ||
+                "network is unreachable" in lower ||
+                "connection reset" in lower ||
+                (hasCause<IOException>(error) && ("network" in lower || "timeout" in lower || "connect" in lower)) ->
+                "Unable to reach the speech server. Please check your network and try again."
 
-            error is QuotaExceededException || "429" in lower || "quota" in lower || "rate limit" in lower || "resource_exhausted" in lower ->
+            error is QuotaExceededException ||
+                "429" in lower ||
+                "quota" in lower ||
+                "rate limit" in lower ||
+                "resource_exhausted" in lower ->
                 "Gemini TTS rate limit or quota has been reached. Please wait a moment and try again."
 
-            "app check" in lower || "403" in lower ->
-                "Firebase App Check verification failed. Ensure the app is properly provisioned with Firebase AI Logic and try again."
+            "app check" in lower ||
+                "appcheck" in lower ||
+                "attestation" in lower ||
+                "recaptcha" in lower ||
+                "403" in lower ||
+                "permission_denied" in lower ||
+                "permission denied" in lower ->
+                "Firebase App Check verification failed. Please ensure Google Play Services is active and try again."
 
-            error is APINotConfiguredException || error is ServiceDisabledException || error is InvalidAPIKeyException ->
+            error is APINotConfiguredException ||
+                error is ServiceDisabledException ||
+                error is InvalidAPIKeyException ->
                 "Firebase AI Logic is not configured or enabled for this project. Verify Firebase setup and try again."
+
+            "404" in lower ||
+                "not found" in lower ||
+                "not supported for generatecontent" in lower ->
+                "The configured TTS model is unavailable (${compactDetail(error, fullMessage)})."
 
             error is PromptBlockedException || error is ContentBlockedException ->
                 "This text could not be synthesized due to safety restrictions. Please adjust the wording and retry."
@@ -215,22 +243,52 @@ class GeminiTtsClient(
             error is UnsupportedUserLocationException ->
                 "Gemini text-to-speech is not currently available in your region."
 
-            error is ServerException ->
-                "The Gemini speech service encountered a temporary error. Please retry in a moment."
+            error is SerializationException ->
+                "Received an unexpected audio format from Gemini (${compactDetail(error, fullMessage)})."
 
-            error is FirebaseAIException ->
-                "Could not generate speech right now. Please check your connection and try again."
+            error is ServerException ->
+                "The Gemini speech service returned an error: ${compactDetail(error, fullMessage)}"
+
+            error is UnknownException || error is FirebaseAIException ->
+                "Speech generation failed: ${compactDetail(error, fullMessage)}"
 
             else ->
-                "Unable to generate speech. Please check your connection and try again."
+                "Speech generation failed: ${compactDetail(error, fullMessage)}"
+        }
+    }
+
+    private fun collectCauseMessages(throwable: Throwable): String {
+        val messages = mutableListOf<String>()
+        var current: Throwable? = throwable
+        var depth = 0
+        while (current != null && depth < 8) {
+            val msg = current.message?.trim()
+            if (!msg.isNullOrEmpty() && messages.none { it == msg }) {
+                messages.add(msg)
+            }
+            current = current.cause
+            depth++
+        }
+        return messages.joinToString(" | ")
+    }
+
+    private fun compactDetail(error: Throwable, fullMessage: String): String {
+        val root = generateSequence(error) { it.cause }.last()
+        val detail = fullMessage.take(180).trim()
+        return if (detail.isNotEmpty()) {
+            detail
+        } else {
+            root::class.simpleName ?: "Unknown error"
         }
     }
 
     private inline fun <reified T : Throwable> hasCause(throwable: Throwable): Boolean {
         var current: Throwable? = throwable
-        while (current != null) {
+        var depth = 0
+        while (current != null && depth < 8) {
             if (current is T) return true
             current = current.cause
+            depth++
         }
         return false
     }

@@ -130,10 +130,11 @@ object WavCodec {
             val chunkId = String(wavBytes, offset, 4, Charsets.US_ASCII)
             val chunkSize = buffer.getInt(offset + 4)
             val chunkDataStart = offset + 8
-            if (chunkSize < 0 || chunkDataStart > wavBytes.size) break
+            if (chunkDataStart > wavBytes.size) break
 
             when (chunkId) {
                 "fmt " -> {
+                    if (chunkSize < 0) break
                     if (chunkDataStart + 16 <= wavBytes.size) {
                         channels = buffer.getShort(chunkDataStart + 2).toInt() and 0xFFFF
                         sampleRate = buffer.getInt(chunkDataStart + 4)
@@ -142,8 +143,12 @@ object WavCodec {
                 }
                 "data" -> {
                     dataOffset = chunkDataStart
-                    dataSize = minOf(chunkSize, wavBytes.size - chunkDataStart)
+                    val remaining = wavBytes.size - chunkDataStart
+                    dataSize = if (chunkSize <= 0) remaining else minOf(chunkSize, remaining)
                     break
+                }
+                else -> {
+                    if (chunkSize < 0) break
                 }
             }
             val paddedSize = chunkSize + (chunkSize and 1)
