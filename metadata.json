@@ -1,0 +1,6 @@
+{
+  "name": "VOX",
+  "description": "Native Android Text-to-Speech app powered by Gemini TTS and Media3 playback",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
