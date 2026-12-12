@@ -3,6 +3,7 @@ package com.example.tts
 import android.util.Log
 import com.example.audio.AudioPayload
 import com.example.audio.WavCodec
+import com.example.firebase.AppCheckDiagnostics
 import com.example.model.GeminiTtsModels
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -16,6 +17,7 @@ import com.google.firebase.ai.type.InvalidAPIKeyException
 import com.google.firebase.ai.type.PromptBlockedException
 import com.google.firebase.ai.type.PublicPreviewAPI
 import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestOptions
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.ResponseStoppedException
@@ -40,8 +42,8 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
 private const val TAG = "GeminiTtsClient"
-private const val PRIMARY_TIMEOUT_MS = 30_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 60_000L
+private const val FALLBACK_TIMEOUT_MS = 60_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -92,7 +94,8 @@ class GeminiTtsClient(
         }
         return Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
             modelName = modelName,
-            generationConfig = config
+            generationConfig = config,
+            requestOptions = RequestOptions(timeoutInMillis = PRIMARY_TIMEOUT_MS)
         )
     }
 
@@ -166,7 +169,7 @@ class GeminiTtsClient(
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             throw TtsSynthesisException(
-                "Speech generation timed out. Check your connection or try shorter text.",
+                "Speech generation timed out after ${FALLBACK_TIMEOUT_MS / 1000}s. Try shorter text or retry.",
                 e
             )
         }
@@ -195,7 +198,7 @@ class GeminiTtsClient(
             error is TimeoutCancellationException ||
                 error is RequestTimeoutException ||
                 hasCause<SocketTimeoutException>(error) ->
-                "The speech request timed out. Please try shorter text or retry."
+                "The speech request timed out (${compactDetail(error, fullMessage)})."
 
             hasCause<UnknownHostException>(error) ||
                 hasCause<ConnectException>(error) ||
@@ -206,7 +209,7 @@ class GeminiTtsClient(
                 "network is unreachable" in lower ||
                 "connection reset" in lower ||
                 (hasCause<IOException>(error) && ("network" in lower || "timeout" in lower || "connect" in lower)) ->
-                "Unable to reach the speech server. Please check your network and try again."
+                "Network error reaching speech server (${compactDetail(error, fullMessage)})."
 
             error is QuotaExceededException ||
                 "429" in lower ||
@@ -221,13 +224,15 @@ class GeminiTtsClient(
                 "recaptcha" in lower ||
                 "403" in lower ||
                 "permission_denied" in lower ||
-                "permission denied" in lower ->
-                "Firebase App Check verification failed. Please ensure Google Play Services is active and try again."
+                "permission denied" in lower -> {
+                val appCheckNote = AppCheckDiagnostics.lastTokenError?.let { " | token: $it" }.orEmpty()
+                "Firebase App Check verification failed (${AppCheckDiagnostics.activeProvider}: ${compactDetail(error, fullMessage)}$appCheckNote)."
+            }
 
             error is APINotConfiguredException ||
                 error is ServiceDisabledException ||
                 error is InvalidAPIKeyException ->
-                "Firebase AI Logic is not configured or enabled for this project. Verify Firebase setup and try again."
+                "Firebase AI Logic is not configured or enabled for this project (${compactDetail(error, fullMessage)})."
 
             "404" in lower ||
                 "not found" in lower ||

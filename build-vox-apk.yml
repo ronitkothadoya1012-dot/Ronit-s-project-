@@ -1,5 +1,4 @@
-
-name: Build VOX Android APK
+name: Build VOX Android APK (Manual)
 
 on:
   workflow_dispatch:
@@ -15,38 +14,44 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
-      - name: Install Android SDK
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
-
-      - name: Create debug keystore
+      - name: Decode registered debug keystore
         run: |
-          keytool -genkeypair -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          if [ ! -s debug.keystore.base64 ]; then
+            echo "::error::debug.keystore.base64 is missing."
+            exit 1
+          fi
+          base64 -d debug.keystore.base64 > debug.keystore
 
       - name: Build APK
         run: |
-          chmod +x gradlew
-          ./gradlew --no-daemon :app:assembleDebug
+          APP_VERSION_CODE=$((10 + ${{ github.run_number }}))
+          APP_VERSION_NAME="1.1.${{ github.run_number }}"
+          echo "APP_VERSION_NAME=$APP_VERSION_NAME" >> "$GITHUB_ENV"
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            ./gradlew --no-daemon clean :app:assembleDebug \
+              "-PappVersionCode=$APP_VERSION_CODE" \
+              "-PappVersionName=$APP_VERSION_NAME"
+          else
+            gradle --no-daemon clean :app:assembleDebug \
+              "-PappVersionCode=$APP_VERSION_CODE" \
+              "-PappVersionName=$APP_VERSION_NAME"
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: VOX-debug-apk
+          name: VOX-v${{ env.APP_VERSION_NAME }}-manual-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

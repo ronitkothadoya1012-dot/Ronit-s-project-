@@ -16,6 +16,16 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+object AppCheckDiagnostics {
+    @Volatile
+    var activeProvider: String = "uninitialized"
+        internal set
+
+    @Volatile
+    var lastTokenError: String? = null
+        internal set
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
         if (FirebaseApp.getApps(context).isEmpty()) {
@@ -40,26 +50,54 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
+                AppCheckDiagnostics.activeProvider = "debug_intent_token"
                 Log.d(TAG, "DebugAppCheckProviderFactory installed.")
             } else if (!prefs.getString(DEBUG_SECRET_KEY, null).isNullOrEmpty()) {
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
+                AppCheckDiagnostics.activeProvider = "debug_saved_token"
                 Log.d(TAG, "DebugAppCheckProviderFactory installed from persisted debug secret.")
             } else {
                 Log.w(TAG, "No debug token found in Intent extra; checking reCAPTCHA App Check fallback.")
-                if (!installRecaptchaProvider(context)) {
+                if (installRecaptchaProvider(context)) {
+                    AppCheckDiagnostics.activeProvider = "recaptcha_fallback"
+                    warmUpAppCheckToken()
+                } else {
                     FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                         DebugAppCheckProviderFactory.getInstance()
                     )
+                    AppCheckDiagnostics.activeProvider = "debug_unregistered"
                     Log.d(TAG, "Fallback DebugAppCheckProviderFactory installed.")
                 }
             }
         } else {
-            installRecaptchaProvider(context)
+            if (installRecaptchaProvider(context)) {
+                AppCheckDiagnostics.activeProvider = "recaptcha_release"
+                warmUpAppCheckToken()
+            }
         }
     } catch (e: Exception) {
+        AppCheckDiagnostics.lastTokenError = e.message ?: e::class.simpleName
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
+    }
+}
+
+private fun warmUpAppCheckToken() {
+    try {
+        FirebaseAppCheck.getInstance().getAppCheckToken(false)
+            .addOnSuccessListener {
+                AppCheckDiagnostics.lastTokenError = null
+                Log.d(TAG, "App Check token warm-up succeeded.")
+            }
+            .addOnFailureListener { error ->
+                val detail = error.message ?: error::class.simpleName ?: "Unknown App Check error"
+                AppCheckDiagnostics.lastTokenError = detail
+                Log.w(TAG, "App Check token warm-up failed: $detail", error)
+            }
+    } catch (e: Exception) {
+        AppCheckDiagnostics.lastTokenError = e.message ?: e::class.simpleName
+        Log.w(TAG, "App Check warm-up threw exception", e)
     }
 }
 

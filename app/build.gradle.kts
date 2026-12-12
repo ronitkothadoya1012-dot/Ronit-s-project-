@@ -17,8 +17,10 @@ android {
     applicationId = "com.aistudio.voxtts.qvxkmp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val buildVersionCode = providers.gradleProperty("appVersionCode").orNull?.toIntOrNull()
+    val buildVersionName = providers.gradleProperty("appVersionName").orNull?.takeIf { it.isNotBlank() }
+    versionCode = buildVersionCode ?: 2
+    versionName = buildVersionName ?: "1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
